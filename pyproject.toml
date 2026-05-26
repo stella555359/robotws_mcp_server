@@ -26,6 +26,7 @@ robotws-mcp = "robotws_mcp.server:main"
 robotws-knowledge-api = "robotws_mcp.api:main"
 robotws-mcp-index = "robotws_mcp.indexer.__main__:main"
 robotws-layer1-scan = "robotws_mcp.layer1.scanner:main"
+robotws-layer2-build = "robotws_mcp.layer2.build_graph:main"
 robotws-mcp-query = "robotws_mcp.query:main"
 
 [tool.setuptools.packages.find]

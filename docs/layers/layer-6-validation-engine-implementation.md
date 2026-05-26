@@ -1,28 +1,28 @@
-# Layer 6 Validation Engine Implementation
+# Layer 6 验证引擎实现
 
-## Goal
+## 目标
 
-Validate generated Robot Framework testcase text before it is handed to users or test execution.
+在生成的 Robot Framework testcase 文本交给用户或测试执行之前，对其进行验证。
 
-Canonical design: [`../architecture/7-layer-architecture-spec.md`](../architecture/7-layer-architecture-spec.md), section `7. Layer 6: Validation Engine`.
+规范设计：[`../architecture/7-layer-architecture-spec.md`](../architecture/7-layer-architecture-spec.md)，章节 `7. Layer 6: Validation Engine`。
 
-## Draft Scope
+## 草案范围
 
-- Reuse Robot Framework AST parsing for generated Robot text.
-- Check syntax, required sections, keyword existence, resource imports, arguments, variables, domain boundary, and forbidden patterns.
-- Produce structured validation reports that Cursor can use for correction.
+- 复用 Robot Framework AST 解析来处理生成的 Robot 文本。
+- 检查语法、必需 section、keyword 是否存在、resource import、arguments、variables、domain boundary 和 forbidden pattern。
+- 生成结构化验证报告，供 Cursor 用于修正。
 
-## Validation Handoff
+## 验证交接
 
-Validation commands and expected results will be added after Layer 6 design is finalized.
+Layer 6 设计定稿后再补充验证命令和预期结果。
 
-## Learning Record
+## 学习记录
 
-- Problem solved:
-- Files changed:
-- Core call flow:
-- Key fields:
-- Validation commands:
-- Expected results:
-- Common failure modes:
-- Review questions:
+- 已解决的问题：
+- 变更文件：
+- 核心调用流：
+- 关键字段：
+- 验证命令：
+- 预期结果：
+- 常见失败模式：
+- 评审问题：

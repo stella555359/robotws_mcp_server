@@ -51,6 +51,20 @@ def test_allowed_resource_scope_is_common() -> None:
     assert decision.case_type == "Resource"
 
 
+def test_testcase_under_allowed_resource_scope_is_excluded() -> None:
+    decision = classify_path(
+        "testsuite/Hangzhou/resources/RAN_PZ_HAZ_34/robot/Common.robot",
+        _profile(),
+        "testcase",
+    )
+
+    assert decision.is_allowed is False
+    assert decision.allowed_source == ""
+    assert decision.domain == "Common"
+    assert decision.case_type == "Resource"
+    assert decision.exclude_reason == "testcase under allowed resource scope is not a generation testcase"
+
+
 def test_unlisted_feature_path_is_excluded() -> None:
     decision = classify_path(
         "testsuite/Hangzhou/RRM/RAN_PZ_HAZ_34/CB999999/case.robot",

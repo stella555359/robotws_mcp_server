@@ -1,30 +1,30 @@
-# Layer 3 Governance Engine Implementation
+# Layer 3 治理引擎实现
 
-## Goal
+## 目标
 
-Apply deterministic profile, domain, resource, keyword, and sequence rules before context reaches retrieval/generation and during validation.
+在上下文进入检索、生成之前，以及验证过程中，应用确定性的 profile、domain、resource、keyword 和 sequence 规则。
 
-Canonical design: [`../architecture/7-layer-architecture-spec.md`](../architecture/7-layer-architecture-spec.md), section `4. Layer 3: Governance Engine`.
+规范设计：[`../architecture/7-layer-architecture-spec.md`](../architecture/7-layer-architecture-spec.md)，章节 `4. Layer 3: Governance Engine`。
 
-## Draft Scope
+## 草案范围
 
-- Consume Layer 1 boundary fields and Layer 2 graph facts.
-- Filter records with `is_allowed=false`.
-- Enforce domain and allowed resource boundaries.
-- Explain why context was allowed or filtered.
-- Keep policy decisions outside the scanner.
+- 消费 Layer 1 边界字段和 Layer 2 图事实。
+- 过滤 `is_allowed=false` 的记录。
+- 强制执行 domain 边界和 allowed resource 边界。
+- 解释上下文为什么被允许或被过滤。
+- 将策略决策保持在 scanner 之外。
 
-## Validation Handoff
+## 验证交接
 
-Validation commands and expected results will be added after Layer 3 design is finalized.
+Layer 3 设计定稿后再补充验证命令和预期结果。
 
-## Learning Record
+## 学习记录
 
-- Problem solved:
-- Files changed:
-- Core call flow:
-- Key fields:
-- Validation commands:
-- Expected results:
-- Common failure modes:
-- Review questions:
+- 已解决的问题：
+- 变更文件：
+- 核心调用流：
+- 关键字段：
+- 验证命令：
+- 预期结果：
+- 常见失败模式：
+- 评审问题：

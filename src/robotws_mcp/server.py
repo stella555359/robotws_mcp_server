@@ -7,19 +7,22 @@ from pathlib import Path
 from typing import Any
 
 from robotws_mcp.profiles.store import ProfileStore
+from robotws_mcp.layer2.query import Layer2QueryService
 from robotws_mcp.retrieval.context_builder import ContextBuilder, GenerationContextRequest
 from robotws_mcp.validation.style_validator import StyleValidator
 
 
 DEFAULT_DB_PATH = "data/indexes/robotws.sqlite3"
+DEFAULT_LAYER2_DB_PATH = "data/indexes/robotws_layer2_graph.sqlite3"
 
 
 class RobotWsMcpService:
     """Tool implementation layer independent from the MCP transport."""
 
-    def __init__(self, db_path: str | Path = DEFAULT_DB_PATH) -> None:
+    def __init__(self, db_path: str | Path = DEFAULT_DB_PATH, layer2_db_path: str | Path = DEFAULT_LAYER2_DB_PATH) -> None:
         self.profile_store = ProfileStore()
         self.context_builder = ContextBuilder(db_path=db_path, profile_store=self.profile_store)
+        self.layer2_query = Layer2QueryService(layer2_db_path)
         self.validator = StyleValidator()
 
     def identify_robotws_profile(self, path_hint: str = "", requirement: str = "") -> dict[str, Any]:
@@ -91,14 +94,32 @@ class RobotWsMcpService:
         style_profile = self.profile_store.effective(profile) if profile else None
         return self.validator.validate(robot_text, style_profile).to_dict()
 
+    def get_testcase_graph(self, testcase_name_or_id: str, depth: int = 2) -> dict[str, Any]:
+        return self.layer2_query.get_testcase_graph(testcase_name_or_id, depth)
 
-def create_mcp_server(db_path: str | Path = DEFAULT_DB_PATH):
+    def get_keyword_graph(self, keyword_name_or_id: str, direction: str = "downstream", depth: int = 2) -> dict[str, Any]:
+        return self.layer2_query.get_keyword_graph(keyword_name_or_id, direction, depth)
+
+    def resolve_keyword_call(self, owner_id: str, step_id: str) -> dict[str, Any]:
+        return self.layer2_query.resolve_keyword_call(owner_id, step_id)
+
+    def explain_taf_dependency(self, record_id: str) -> dict[str, Any]:
+        return self.layer2_query.explain_taf_dependency(record_id)
+
+    def find_keyword_callers(self, keyword_name: str, domain: str = "", feature: str = "", limit: int = 20) -> dict[str, Any]:
+        return self.layer2_query.find_keyword_callers(keyword_name, domain, feature, limit)
+
+    def get_unresolved_calls(self, domain: str = "", feature: str = "", status: str = "unresolved", limit: int = 50) -> dict[str, Any]:
+        return self.layer2_query.get_unresolved_calls(domain, feature, status, limit)
+
+
+def create_mcp_server(db_path: str | Path = DEFAULT_DB_PATH, layer2_db_path: str | Path = DEFAULT_LAYER2_DB_PATH):
     try:
         from mcp.server.fastmcp import FastMCP
     except ImportError as error:
         raise RuntimeError("The 'mcp' package is required to run the MCP server.") from error
 
-    service = RobotWsMcpService(db_path=db_path)
+    service = RobotWsMcpService(db_path=db_path, layer2_db_path=layer2_db_path)
     mcp = FastMCP("RobotWS Knowledge Base")
 
     @mcp.tool()
@@ -150,18 +171,43 @@ def create_mcp_server(db_path: str | Path = DEFAULT_DB_PATH):
     def validate_generated_case_style(robot_text: str, profile: str = "") -> dict[str, Any]:
         return service.validate_generated_case_style(robot_text=robot_text, profile=profile)
 
+    @mcp.tool()
+    def get_testcase_graph(testcase_name_or_id: str, depth: int = 2) -> dict[str, Any]:
+        return service.get_testcase_graph(testcase_name_or_id=testcase_name_or_id, depth=depth)
+
+    @mcp.tool()
+    def get_keyword_graph(keyword_name_or_id: str, direction: str = "downstream", depth: int = 2) -> dict[str, Any]:
+        return service.get_keyword_graph(keyword_name_or_id=keyword_name_or_id, direction=direction, depth=depth)
+
+    @mcp.tool()
+    def resolve_keyword_call(owner_id: str, step_id: str) -> dict[str, Any]:
+        return service.resolve_keyword_call(owner_id=owner_id, step_id=step_id)
+
+    @mcp.tool()
+    def explain_taf_dependency(record_id: str) -> dict[str, Any]:
+        return service.explain_taf_dependency(record_id=record_id)
+
+    @mcp.tool()
+    def find_keyword_callers(keyword_name: str, domain: str = "", feature: str = "", limit: int = 20) -> dict[str, Any]:
+        return service.find_keyword_callers(keyword_name=keyword_name, domain=domain, feature=feature, limit=limit)
+
+    @mcp.tool()
+    def get_unresolved_calls(domain: str = "", feature: str = "", status: str = "unresolved", limit: int = 50) -> dict[str, Any]:
+        return service.get_unresolved_calls(domain=domain, feature=feature, status=status, limit=limit)
+
     return mcp
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run RobotWS MCP server.")
     parser.add_argument("--db-path", default=DEFAULT_DB_PATH, help="SQLite index path.")
+    parser.add_argument("--layer2-db-path", default=DEFAULT_LAYER2_DB_PATH, help="Layer 2 graph SQLite index path.")
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
-    mcp = create_mcp_server(db_path=args.db_path)
+    mcp = create_mcp_server(db_path=args.db_path, layer2_db_path=args.layer2_db_path)
     mcp.run()
 
 

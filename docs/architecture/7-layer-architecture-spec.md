@@ -302,56 +302,481 @@ Layer 1 v2 在现有 `robotws_mcp_server` repository 内实现，但走新的清
 
 ## 3. Layer 2: Keyword Knowledge Graph
 
-功能：
+### 3.1 Responsibility
 
-- 把 keyword 从孤立函数名升级为测试动作节点。
-- 建立 keyword、resource、testcase、state、domain 之间的关系。
-- 让系统理解测试流程不是 keyword 随机拼接，而是状态机推进。
+Layer 2 是 deterministic keyword dependency graph layer。它只消费 Layer 1 structured metadata，不重新扫描 `robotws`，不重新 parse Robot source，也不做 semantic retrieval。
 
-实现方式：
+Layer 2 MVP 负责：
 
-- 基于 Layer 1 metadata 建立 graph。
-- 节点类型包括：
-  - testcase
-  - keyword
-  - resource file
-  - Python symbol
-  - domain
-  - feature
-  - test state
-- 边类型包括：
-  - `CALLS`
-  - `DEFINED_IN`
-  - `IMPORTS_RESOURCE`
-  - `REQUIRES`
-  - `PRODUCES_STATE`
-  - `CONSUMES_STATE`
-  - `NEXT_POSSIBLE`
-  - `FORBIDDEN_BEFORE`
-  - `FORBIDDEN_AFTER`
-  - `USES_EVIDENCE`
-  - `USES_CLEANUP`
+- 把 testcase、keyword、step、resource file、Python symbol、domain、feature 转成可遍历 graph。
+- 解析每个 `StepRecord.keyword` 实际调用的 Robot keyword、Python symbol、TAF library keyword、Robot built-in 或 unresolved target。
+- 保留调用顺序、参数、condition、source location 和 resolution evidence。
+- 沿已解析调用图传播 `taf_dependent` / `mixed` / `pure_logic` 信号。
+- 为 Layer 4 retrieval、Layer 5 template extraction 和 Layer 6 validation 提供可解释 graph query。
 
-示例概念：
+Layer 2 MVP 不自动推断完整测试状态机。`PRODUCES_STATE`、`CONSUMES_STATE`、`NEXT_POSSIBLE`、`FORBIDDEN_BEFORE`、`FORBIDDEN_AFTER` 放到 Layer 2.5，在 keyword graph 稳定后再基于人工规则或半自动规则沉淀。
+
+### 3.2 Inputs From Layer 1
+
+Layer 2 的事实来源是 Layer 1 SQLite records：
+
+```text
+TestCaseRecord
+KeywordRecord
+StepRecord
+ResourceImportRecord
+LibraryImportRecord
+PythonSymbolRecord
+ParseIssueRecord
+```
+
+默认只构建 `is_allowed=true` 的 generation boundary graph。Debug / audit mode 可以读取 excluded records，但 excluded records 不应进入 generation context。
+
+### 3.3 Graph Node Model
+
+第一版节点类型：
+
+```text
+testcase
+keyword
+step
+resource_file
+python_symbol
+domain
+feature
+```
+
+每个节点保留：
 
 ```json
 {
-  "keyword": "Attach UE",
-  "domain": "RRM",
-  "requires": ["Prepare UE", "Cell Is On Air", "UE Config Loaded"],
-  "next_possible": ["Check UE Attached", "Start Traffic", "Start Wireshark Capture"],
-  "forbidden_after": ["UE Release"],
-  "produces_state": ["UE_ATTACHED"],
-  "consumes_state": ["UE_PREPARED", "CELL_READY"],
-  "evidence_keywords": ["Check Wireshark", "Collect UE Log"]
+  "node_id": "string",
+  "node_type": "testcase | keyword | step | resource_file | python_symbol | domain | feature",
+  "record_id": "Layer 1 record id",
+  "name": "string",
+  "path": "string",
+  "domain": "RRM | SISO | Common | Unknown",
+  "feature": "string | null",
+  "is_allowed": true,
+  "impl_type": "taf_dependent | pure_logic | unknown"
 }
 ```
 
-关键原则：
+`step` 是独立节点，因为一次 keyword 调用本身包含重要上下文，例如 `ordinal`、`normalized_type`、`arguments`、`condition`、`variables_input`、`variables_output`、`line_no` 和 `raw`。同一个 keyword 可以在不同 testcase / keyword 中以不同参数调用，不能只用 `caller -> callee` 丢掉调用点信息。
 
-- 不能只做向量库。
-- Keyword graph 是生成稳定 testcase 的核心。
-- 测试工程本质上是状态机，LLM 需要知道动作顺序、前置条件和禁止组合。
+### 3.4 Graph Edge Model
+
+第一版边类型：
+
+```text
+HAS_STEP
+CALLS
+DEFINED_IN
+IMPORTS_RESOURCE
+IMPORTS_LIBRARY
+BELONGS_TO_DOMAIN
+BELONGS_TO_FEATURE
+```
+
+推荐结构：
+
+```text
+testcase / keyword -> HAS_STEP -> step -> CALLS -> keyword / python_symbol / taf_library_keyword
+```
+
+`CALLS` 边必须保留 resolution metadata，例如 `resolution_status`、`callee_record_id`、`candidates`、`reason` 和 import evidence path。
+
+### 3.5 Keyword Resolution
+
+`StepRecord.keyword` 是调用文本，不等于唯一 keyword 定义。Layer 2 负责把每个 step call 尽量解析成明确 callee。
+
+Resolution 状态：
+
+```text
+resolved
+python_symbol
+taf_library_keyword
+library_keyword
+builtin
+control_keyword
+ambiguous
+excluded
+unresolved
+```
+
+Resolution 优先级：
+
+1. 显式 namespace 调用，例如 `ResourceAlias.Keyword Name` 或 `LibraryAlias.Keyword Name`。
+2. 当前文件内 keyword。
+3. 当前文件 direct resource imports。
+4. 当前文件 resource import closure，例如 resource A import resource B，resource B 再 import resource C。
+5. allowed resource scope 内唯一匹配 keyword。
+6. imported library / local Python symbol。
+7. Robot Framework built-in / known control keyword。
+8. unresolved。
+
+如果一个调用在可见范围内有多个候选，标记为 `ambiguous`，保留候选列表，不为了让图完整而猜。
+
+在 RobotWS allowed boundary 内，如果一个 step call 既无法解析到 Robot keyword，也无法解析到本地 Python symbol / explicit library import，但它是 namespace-style 调用或明显底层执行调用，应默认归类为 `taf_library_keyword`，而不是普通 `unresolved`。例如：
+
+```robot
+csn.execute
+coam.reset_unit
+coam.get_active_alarms
+coam_parameter.perform_scf_delta_commission
+AlarmWatchdog.add_allow_alarms
+connection_alias_store.Connect to Common Unit Master
+```
+
+这类结果应标记：
+
+```json
+{
+  "resolution_status": "taf_library_keyword",
+  "library_kind": "taf",
+  "impl_type": "taf_dependent",
+  "reason": "namespace-style call not resolved to local Robot/Python definition; treated as TAF library keyword under RobotWS allowed boundary"
+}
+```
+
+普通无 namespace 的 unknown call 仍应标记为 `unresolved`，并通过 graph debug query 暴露。
+
+### 3.6 TAF Dependency Propagation
+
+Layer 1 只记录 direct/static signal。Layer 2 沿 `CALLS` 图传播 TAF dependency：
+
+- `PythonSymbolRecord.python_impl_type=taf_dependent` 是底层 TAF source。
+- `taf_library_keyword` 是 TAF dependency evidence，即使无法静态定位具体 Python function。
+- Layer 2 不持久化 `mixed` implementation type。为了生成安全，只要 keyword 直接或间接调用 TAF-dependent target，该 keyword 就升级为 `taf_dependent`。
+- `pure_logic` 只用于 resolved call graph 中没有 TAF evidence 的 keyword / testcase。
+- 如果存在 unresolved / ambiguous calls，导致无法安全判断是否依赖 TAF，则标记为 `unknown` 并保留原因。
+- Testcase 继承 setup / body / teardown 调用链的 dependency summary。
+- Propagation 必须防 cycle，并保留 evidence path，例如 `testcase -> keyword -> keyword -> taf_library_keyword`。
+
+### 3.7 Query Tools
+
+Layer 2 对外工具按 LLM 的查询动作设计，不暴露内部小函数。
+
+第一版建议工具：
+
+#### `get_testcase_graph`
+
+用途：查看一个 testcase 的 setup / body / teardown 调用图，让 LLM 理解旧 testcase 的真实执行结构。
+
+输入：
+
+```json
+{
+  "testcase_name_or_id": "[1]02_CB009275_Feature_Enable_with_Fault_1932_actived",
+  "depth": 2
+}
+```
+
+输出应按 testcase 结构组织，并包含 step resolution 和 TAF dependency summary：
+
+```json
+{
+  "testcase": "...",
+  "setup": [],
+  "body": [
+    {
+      "step": "02_CB009275_Feature_Enable_with_Fault_1932_actived",
+      "called_target": "keyword:...",
+      "resolution_status": "resolved",
+      "children": [
+        {
+          "step": "Connect to RU With Allocated IP",
+          "called_target": "keyword:...",
+          "resolution_status": "resolved"
+        },
+        {
+          "step": "csn.execute",
+          "called_target": "taf_library_keyword:csn.execute",
+          "resolution_status": "taf_library_keyword"
+        }
+      ]
+    }
+  ],
+  "teardown": [],
+  "taf_dependency": {
+    "impl_type": "taf_dependent",
+    "evidence_paths": ["..."]
+  }
+}
+```
+
+#### `get_keyword_graph`
+
+用途：查看某个 keyword 的下游调用，或反向查看哪些 testcase / keyword 调用了它。
+
+输入：
+
+```json
+{
+  "keyword_name_or_id": "Connect to RU With Allocated IP",
+  "direction": "downstream",
+  "depth": 2
+}
+```
+
+`direction` 支持：
+
+```text
+downstream: 当前 keyword 调用了谁
+upstream: 哪些 testcase / keyword 调用了当前 keyword
+```
+
+用途场景：
+
+- 复用 keyword 前先看它内部是否 TAF-heavy。
+- 查一个 common keyword 被哪些 feature case 使用。
+
+#### `resolve_keyword_call`
+
+用途：解释某一个 step call 为什么解析成某个 called target，主要用于 debug ambiguous / wrong resolution。
+
+输入：
+
+```json
+{
+  "owner_id": "keyword:...",
+  "step_id": "step:..."
+}
+```
+
+输出：
+
+```json
+{
+  "called_name": "Connect to RU With Allocated IP",
+  "resolution_status": "resolved",
+  "called_target": "keyword:...",
+  "reason": "resolved through resource import closure",
+  "import_evidence": [
+    "CB009275_common.robot -> SG6/Resources.robot -> coam_siso_common.robot"
+  ],
+  "candidates": []
+}
+```
+
+#### `explain_taf_dependency`
+
+用途：解释某个 testcase / keyword 为什么是 `taf_dependent`，帮助生成阶段判断哪些 keyword 必须可信复用，不能让 LLM 自己发明。
+
+输入：
+
+```json
+{
+  "record_id": "keyword:..."
+}
+```
+
+输出：
+
+```json
+{
+  "impl_type": "taf_dependent",
+  "evidence_paths": [
+    [
+      "02_CB009275_Feature_Enable_with_Fault_1932_actived",
+      "Connect to RU With Allocated IP",
+      "csn.execute"
+    ]
+  ]
+}
+```
+
+#### `find_keyword_callers`
+
+用途：找某个 keyword 在哪些 testcase / keyword 中被用过，用来获取真实用法 example。
+
+输入：
+
+```json
+{
+  "keyword_name": "Connect to RU With Allocated IP",
+  "domain": "SISO",
+  "feature": "CB009275_AEHC",
+  "limit": 20
+}
+```
+
+#### `get_unresolved_calls`
+
+用途：列出 unresolved / ambiguous / excluded calls，帮助调试 Layer 1 / Layer 2 graph quality。该工具主要用于调试，不一定进入普通生成流程。
+
+输入：
+
+```json
+{
+  "domain": "SISO",
+  "feature": "CB009275_AEHC",
+  "status": "unresolved",
+  "limit": 50
+}
+```
+
+设计原则：
+
+- MCP tools 按 LLM 真实问题设计，不暴露内部实现细节。
+- 不暴露 `get_node`、`get_edge`、`get_resolution_row`、`get_import_closure` 这类内部工具。
+- 第一版工具回答五类问题：这个 testcase 怎么展开、这个 keyword 怎么展开、这个调用为什么这么解析、这个 keyword 为什么是 TAF-dependent、哪里还有 unresolved。
+
+### 3.8 Storage
+
+Layer 2 MVP 使用 SQLite graph tables + in-memory traversal 的混合方式：
+
+- SQLite 持久化 nodes、edges、resolution result 和 dependency summary，便于 debug、audit 和测试。
+- 查询时从 SQLite 拉取相关子图，在内存中做 depth traversal、cycle detection 和 summary assembly。
+- 不引入 Neo4j；未来图查询复杂到 SQLite / in-memory 难以支撑时再评估 graph DB。
+
+Layer 2 使用独立 SQLite index，例如：
+
+```text
+data/indexes/robotws_layer2_graph.sqlite3
+```
+
+Layer 1 是事实采集层，Layer 2 是派生图层。Layer 2 可以随时从 Layer 1 rebuild；resolution 规则变化时不应污染 Layer 1 原始 records。
+
+第一版表：
+
+#### `layer2_nodes`
+
+存 graph nodes。
+
+常用列：
+
+```text
+node_id
+node_type
+record_id
+name
+path
+domain
+feature
+is_allowed
+impl_type
+data
+```
+
+`data` 保存完整 JSON payload；`impl_type` 只使用 `taf_dependent | pure_logic | unknown`。
+
+#### `layer2_edges`
+
+存 graph edges。
+
+常用列：
+
+```text
+edge_id
+edge_type
+source_node_id
+target_node_id
+source_record_id
+target_record_id
+step_id
+ordinal
+resolution_status
+data
+```
+
+`CALLS` edge 可以指向真实 `keyword` / `python_symbol` node，也可以指向 synthetic target，例如 `taf_library_keyword:csn.execute`。Synthetic target 没有 Layer 1 `target_record_id`，但仍应作为 graph target 保留。
+
+#### `layer2_resolution_results`
+
+专门存 keyword resolution 结果，是 `resolve_keyword_call` 的主要查询来源。
+
+常用列：
+
+```text
+step_id
+owner_id
+called_name
+normalized_called_name
+resolution_status
+called_target_node_id
+called_target_record_id
+library_kind
+reason
+candidates_json
+import_evidence_json
+data
+```
+
+Resolution 单独成表是为了 debug 和质量评估：需要解释某个 step 为什么解析到某个 target、通过哪条 resource import closure、有哪些候选、为什么 unresolved / ambiguous。
+
+#### `layer2_dependency_summary`
+
+存 TAF dependency propagation 结果。
+
+常用列：
+
+```text
+record_id
+node_id
+node_type
+impl_type
+has_taf_dependency
+evidence_paths_json
+unknown_reasons_json
+data
+```
+
+#### `layer2_build_info`
+
+记录本次图构建信息。
+
+常用列：
+
+```text
+key
+value
+```
+
+建议保存：
+
+```text
+source_layer1_db_path
+profile
+build_time
+layer2_schema_version
+layer1_record_count
+node_count
+edge_count
+resolution_status_counts
+dependency_summary_counts
+```
+
+第一版 rebuild 策略是全量 rebuild：
+
+```text
+read Layer 1 SQLite
+clear Layer 2 tables
+build nodes
+build edges
+run keyword resolution
+run TAF dependency propagation
+write summaries
+```
+
+暂不做增量更新。Layer 1 稳定且性能成为问题后，再考虑基于 file hash / mtime 的增量图构建。
+
+### 3.9 Future Layer 2.5 State Machine
+
+测试工程本质上有状态机语义，但不在 Layer 2 MVP 自动推断。Layer 2.5 在 keyword graph 稳定后扩展：
+
+```text
+REQUIRES
+PRODUCES_STATE
+CONSUMES_STATE
+NEXT_POSSIBLE
+FORBIDDEN_BEFORE
+FORBIDDEN_AFTER
+USES_EVIDENCE
+USES_CLEANUP
+```
+
+状态机规则应基于已解析调用链、真实 testcase pattern 和人工确认规则沉淀，不依赖 keyword name 自由猜测。
 
 ## 4. Layer 3: Governance Engine
 

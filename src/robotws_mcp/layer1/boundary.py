@@ -42,6 +42,15 @@ def classify_path(path: str, profile: StyleProfile | None, record_type: str = ""
         )
 
     if _starts_with_any(lower, profile.allowed_resource_scopes):
+        if record_type == "testcase":
+            return BoundaryDecision(
+                domain="Common",
+                is_allowed=False,
+                exclude_reason="testcase under allowed resource scope is not a generation testcase",
+                site=site,
+                case_type="Resource",
+                feature=None,
+            )
         return BoundaryDecision(
             domain="Common",
             is_allowed=True,

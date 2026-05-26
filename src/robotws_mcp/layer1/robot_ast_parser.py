@@ -33,6 +33,7 @@ CONTROL_WRAPPERS = {
     "Run Keyword And Continue On Failure",
     "Wait Until Keyword Succeeds",
 }
+VARIABLE_SETTER_KEYWORDS = {"Set Test Variable", "Set Suite Variable", "Set Global Variable", "Set Local Variable"}
 ENVIRONMENT_TERMS = {
     "taf",
     "coam",
@@ -215,6 +216,8 @@ class RobotAstParser:
     ) -> None:
         for case in testcases:
             name = getattr(case, "name", "") or _node_name(case)
+            if not name:
+                continue
             start, end = _span(case)
             record = TestCaseRecord(
                 record_type="testcase",
@@ -298,6 +301,8 @@ class RobotAstParser:
     ) -> None:
         for keyword_node in keywords:
             name = getattr(keyword_node, "name", "") or _node_name(keyword_node)
+            if not name:
+                continue
             start, end = _span(keyword_node)
             record = KeywordRecord(
                 record_type="keyword",
@@ -365,7 +370,9 @@ class RobotAstParser:
         surface_keyword: str | None,
     ) -> StepRecord:
         start, end = _span(stmt)
-        keyword, raw_args, variables_output = _call_parts(cells)
+        keyword, raw_args, assignment_outputs = _call_parts(cells)
+        keyword_outputs = _variables_output_from_keyword(keyword, raw_args)
+        variables_output = assignment_outputs or keyword_outputs
         step = StepRecord(
             record_type="step",
             id=stable_record_id("step", path, f"{owner_type}:{owner_name}:{ordinal}:{keyword}", start),
@@ -378,8 +385,8 @@ class RobotAstParser:
             keyword=keyword,
             arguments=[_argument(arg) for arg in raw_args],
             condition=condition,
-            variables_input=_variables_input(raw_args, condition),
-            variables_output=variables_output or _variables_output_from_keyword(keyword, raw_args),
+            variables_input=_variables_input(_variables_input_args(keyword, raw_args), condition),
+            variables_output=variables_output,
             surface_keyword=surface_keyword,
             line_no=start,
             end_line_no=end,
@@ -493,8 +500,14 @@ def _variables_input(args: list[str], condition: str | None) -> list[str]:
     return sorted(set(variables))
 
 
+def _variables_input_args(keyword: str, args: list[str]) -> list[str]:
+    if keyword in VARIABLE_SETTER_KEYWORDS and args:
+        return args[1:]
+    return args
+
+
 def _variables_output_from_keyword(keyword: str, args: list[str]) -> list[str]:
-    if keyword in {"Set Test Variable", "Set Suite Variable", "Set Global Variable", "Set Local Variable"} and args:
+    if keyword in VARIABLE_SETTER_KEYWORDS and args:
         first = args[0]
         if VARIABLE_RE.fullmatch(first):
             return [first]
