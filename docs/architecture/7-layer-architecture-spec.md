@@ -309,7 +309,7 @@ Layer 2 是 deterministic keyword dependency graph layer。它只消费 Layer 1 
 Layer 2 MVP 负责：
 
 - 把 testcase、keyword、step、resource file、Python symbol、domain、feature 转成可遍历 graph。
-- 解析每个 `StepRecord.keyword` 实际调用的 Robot keyword、Python symbol、TAF library keyword、Robot built-in 或 unresolved target。
+- 解析每个 `StepRecord.keyword` 实际调用的 Robot keyword、Python symbol、TAF library keyword、Robot built-in 或 excluded target。
 - 保留调用顺序、参数、condition、source location 和 resolution evidence。
 - 沿已解析调用图传播 `taf_dependent` / `mixed` / `pure_logic` 信号。
 - 为 Layer 4 retrieval、Layer 5 template extraction 和 Layer 6 validation 提供可解释 graph query。
@@ -399,9 +399,7 @@ taf_library_keyword
 library_keyword
 builtin
 control_keyword
-ambiguous
 excluded
-unresolved
 ```
 
 Resolution 优先级：
@@ -413,11 +411,11 @@ Resolution 优先级：
 5. allowed resource scope 内唯一匹配 keyword。
 6. imported library / local Python symbol。
 7. Robot Framework built-in / known control keyword。
-8. unresolved。
+8. excluded。
 
-如果一个调用在可见范围内有多个候选，标记为 `ambiguous`，保留候选列表，不为了让图完整而猜。
+如果一个调用在可见范围内有多个候选，标记为 `excluded`，保留候选列表用于 debug，不为了让图完整而猜，也不进入 generation context。
 
-在 RobotWS allowed boundary 内，如果一个 step call 既无法解析到 Robot keyword，也无法解析到本地 Python symbol / explicit library import，但它是 namespace-style 调用或明显底层执行调用，应默认归类为 `taf_library_keyword`，而不是普通 `unresolved`。例如：
+在 RobotWS allowed boundary 内，如果一个 step call 既无法解析到 Robot keyword，也无法解析到本地 Python symbol / explicit library import，但它是 namespace-style 调用、plain-name TAF/device 操作或明显底层执行调用，应默认归类为 `taf_library_keyword`，而不是普通 `excluded`。例如：
 
 ```robot
 csn.execute
@@ -426,6 +424,13 @@ coam.get_active_alarms
 coam_parameter.perform_scf_delta_commission
 AlarmWatchdog.add_allow_alarms
 connection_alias_store.Connect to Common Unit Master
+Connect to Common Unit Master
+AT Operation
+COAM Navigate to login page via webUI
+Start L3 Call And Verify Throughput
+702 Case SetUp For UTE
+702 Case TearDown For UTE
+Common Case TestLine Setup
 ```
 
 这类结果应标记：
@@ -435,11 +440,11 @@ connection_alias_store.Connect to Common Unit Master
   "resolution_status": "taf_library_keyword",
   "library_kind": "taf",
   "impl_type": "taf_dependent",
-  "reason": "namespace-style call not resolved to local Robot/Python definition; treated as TAF library keyword under RobotWS allowed boundary"
+  "reason": "TAF/device-like call not resolved to local Robot/Python definition; treated as TAF library keyword under RobotWS allowed boundary"
 }
 ```
 
-普通无 namespace 的 unknown call 仍应标记为 `unresolved`，并通过 graph debug query 暴露。
+普通 unknown call 如果不命中 TAF/device fallback pattern，应标记为 `excluded`，不进入 generation context，也不递归展开。
 
 ### 3.6 TAF Dependency Propagation
 
@@ -449,7 +454,7 @@ Layer 1 只记录 direct/static signal。Layer 2 沿 `CALLS` 图传播 TAF depen
 - `taf_library_keyword` 是 TAF dependency evidence，即使无法静态定位具体 Python function。
 - Layer 2 不持久化 `mixed` implementation type。为了生成安全，只要 keyword 直接或间接调用 TAF-dependent target，该 keyword 就升级为 `taf_dependent`。
 - `pure_logic` 只用于 resolved call graph 中没有 TAF evidence 的 keyword / testcase。
-- 如果存在 unresolved / ambiguous calls，导致无法安全判断是否依赖 TAF，则标记为 `unknown` 并保留原因。
+- 如果存在 excluded calls，导致无法安全判断是否依赖 TAF，则标记为 `unknown` 并保留原因。
 - Testcase 继承 setup / body / teardown 调用链的 dependency summary。
 - Propagation 必须防 cycle，并保留 evidence path，例如 `testcase -> keyword -> keyword -> taf_library_keyword`。
 
@@ -533,7 +538,7 @@ upstream: 哪些 testcase / keyword 调用了当前 keyword
 
 #### `resolve_keyword_call`
 
-用途：解释某一个 step call 为什么解析成某个 called target，主要用于 debug ambiguous / wrong resolution。
+用途：解释某一个 step call 为什么解析成某个 called target，主要用于 debug excluded / wrong resolution。
 
 输入：
 
@@ -603,7 +608,7 @@ upstream: 哪些 testcase / keyword 调用了当前 keyword
 
 #### `get_unresolved_calls`
 
-用途：列出 unresolved / ambiguous / excluded calls，帮助调试 Layer 1 / Layer 2 graph quality。该工具主要用于调试，不一定进入普通生成流程。
+用途：列出 excluded calls，帮助调试 Layer 1 / Layer 2 graph quality。该工具主要用于调试，不一定进入普通生成流程。
 
 输入：
 
@@ -703,7 +708,7 @@ import_evidence_json
 data
 ```
 
-Resolution 单独成表是为了 debug 和质量评估：需要解释某个 step 为什么解析到某个 target、通过哪条 resource import closure、有哪些候选、为什么 unresolved / ambiguous。
+Resolution 单独成表是为了 debug 和质量评估：需要解释某个 step 为什么解析到某个 target、通过哪条 resource import closure、有哪些候选、为什么 excluded。
 
 #### `layer2_dependency_summary`
 
@@ -780,41 +785,107 @@ USES_CLEANUP
 
 ## 4. Layer 3: Governance Engine
 
-功能：
+### 4.1 Responsibility
 
-- 在上下文返回给 Cursor/LLM 前做系统级规则过滤。
-- 在生成后验证阶段做规则检查。
-- 不依赖 LLM 自觉遵守边界。
+Layer 3 是 deterministic governance layer。它不发现事实，不重新 parse source，不重新构图；它只把 Layer 1 / Layer 2 facts 放到当前 profile 下评估，并输出可解释的 `allow | deny | warn` 决策。
 
-实现方式：
+Layer 3 负责：
 
-- 用规则引擎管理：
-  - team boundary
-  - site boundary
-  - domain boundary
-  - feature allowlist
-  - resource allowlist
-  - forbidden resource
-  - forbidden keyword
-  - forbidden sequence
-  - style rules
-  - negative patterns
-- Retrieval 前先过滤脏上下文。
-- Validation 时对生成结果重新检查。
+- 在 context 进入 Layer 4 retrieval / generation context 前过滤不可用事实。
+- 在生成后验证阶段重新检查 generated Robot case。
+- 执行 profile、domain、feature、resource、keyword、TAF usage 和 style rules。
+- 为每个 deny / warn 提供 `rule_id`、`severity`、`reason` 和 `evidence`。
 
-当前例子：
+Layer 3 不依赖 LLM 自觉遵守边界；也不能 silently drop context。
 
-- SG6 testcase pool 只来自 `feature_allowlist`。
-- SG6 common resource 默认只允许：
-  - `testsuite/Hangzhou/resources/RAN_PZ_HAZ_34/lines/SG6`
-  - `testsuite/Hangzhou/resources/RAN_PZ_HAZ_34/python`
-  - `testsuite/Hangzhou/resources/RAN_PZ_HAZ_34/robot`
-- 不允许推荐其他 SG/site 的 resource keyword。
+### 4.2 Decision Model
 
-后续需要扩展：
+第一版 decision 只使用：
 
-- 从 path-only boundary 升级为 domain/team/feature/resource/keyword/sequence 多维规则。
-- 增加 rule explainability，让返回结果说明为什么某些 context 被过滤。
+```text
+allow
+deny
+warn
+```
+
+`needs_user_confirmation` 暂不进入 MVP。需要用户判断的场景先通过 `warn` / filtered summary 表达；明确不可进入 generation context 的内容用 `deny`。
+
+统一决策结构：
+
+```json
+{
+  "decision": "allow | deny | warn",
+  "rule_id": "taf_usage.grounded_direct_or_new_wrapper",
+  "severity": "info | warning | error",
+  "reason": "string",
+  "evidence": {}
+}
+```
+
+### 4.3 Context Governance
+
+Retrieval / generation context 前必须执行：
+
+- `is_allowed=false` 的 Layer 1 record deny。
+- Layer 2 `resolution_status=excluded` deny。
+- `domain=Unknown` deny。
+- profile 不匹配的 domain / feature deny。
+- allowed `taf_dependent` keyword 可以进入 context，但必须带 evidence path。
+- `builtin` / `control_keyword` 可以保留调用事实，但不作为业务推荐核心。
+- `excluded` 不进入 generation context，也不递归展开。
+
+### 4.4 Direct TAF Usage Governance
+
+Layer 3 不禁止 direct TAF usage。它要求 direct TAF usage 必须被 SG6 RobotWS evidence 和权威 TAF MCP documentation 共同支撑。
+
+原则：
+
+```text
+Direct TAF usage is allowed when grounded by SG6 RobotWS evidence and authoritative TAF MCP documentation. Existing SG6 wrappers are preferred, but new Robot Framework wrappers are allowed when they follow SG6-proven TAF library choice, parameter conventions, setup/teardown expectations, and cleanup patterns.
+```
+
+Layer 3 判断：
+
+- 这个 TAF 用法有没有 SG6 RobotWS 证据。
+- 这个 API 有没有 TAF MCP 权威文档。
+- 这个新 wrapper 是否沿用了 SG6 的底层库选择和参数模式。
+- setup / teardown / cleanup 是否符合 SG6 日常模式。
+
+允许场景：
+
+- 有现成 SG6 Robot keyword wrapper，直接复用。
+- 没有完全现成 wrapper，但 SG6 有相似 wrapper，TAF MCP 有对应 API 文档，且新 RF wrapper 沿用 SG6-proven library choice、parameter conventions、setup / teardown expectations 和 cleanup patterns。
+
+拒绝场景：
+
+- 没有 SG6 RobotWS evidence。
+- 没有 TAF MCP 权威文档。
+- TAF MCP 有多个候选 API，但 SG6 evidence 不能判断该选哪个。
+- 依据来自 excluded feature / resource。
+- 底层库选择、参数模式、setup / teardown 或 cleanup pattern 与 SG6 证据冲突。
+
+### 4.5 Generated Case Validation
+
+生成后检查第一版包括：
+
+- 是否引用 `excluded` keyword / resource。
+- 是否使用 forbidden SG/site resource，例如 SG1 / SG11。
+- 是否缺少 profile required fields，例如 `[Documentation]`、`[Tags]`、`[Setup]`、`[Teardown]`。
+- 是否命中 profile negative patterns。
+- TAF usage 是否满足 `4.4 Direct TAF Usage Governance`。
+
+### 4.6 Query Tools
+
+第一版工具按 LLM query action 设计：
+
+```text
+filter_generation_context(candidate_ids, profile)
+validate_generated_robot(robot_text, profile)
+explain_allowed_boundary(record_id_or_path, profile)
+evaluate_taf_usage(operation, evidence)
+```
+
+不暴露内部 rule function。
 
 ## 5. Layer 4: Semantic Retrieval
 

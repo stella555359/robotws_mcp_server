@@ -227,7 +227,7 @@ class Layer2SQLiteStore:
         return self._select_json(sql, params)
 
     def node(self, node_id: str) -> dict[str, Any] | None:
-        rows = self._select_json("SELECT data FROM layer2_nodes WHERE node_id = ?", [node_id])
+        rows = self._select_json("SELECT data FROM layer2_nodes WHERE node_id = ? OR record_id = ? LIMIT 1", [node_id, node_id])
         return rows[0] if rows else None
 
     def edges(self, source_node_id: str = "", target_node_id: str = "", edge_type: str = "") -> list[dict[str, Any]]:

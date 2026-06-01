@@ -14,6 +14,7 @@ from robotws_mcp.models import normalize_path
 @dataclass
 class Layer1GraphInput:
     records: list[dict[str, Any]]
+    excluded_records: list[dict[str, Any]] = field(default_factory=list)
     by_id: dict[str, dict[str, Any]] = field(default_factory=dict)
     by_type: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     steps_by_owner: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
@@ -21,10 +22,11 @@ class Layer1GraphInput:
     library_imports_by_source: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     keywords_by_path: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     python_symbols_by_path: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    excluded_keywords_by_name: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     @classmethod
-    def from_records(cls, records: list[dict[str, Any]]) -> "Layer1GraphInput":
-        data = cls(records=records)
+    def from_records(cls, records: list[dict[str, Any]], excluded_records: list[dict[str, Any]] | None = None) -> "Layer1GraphInput":
+        data = cls(records=records, excluded_records=excluded_records or [])
         for record in records:
             record_id = str(record.get("id", ""))
             record_type = str(record.get("record_type", ""))
@@ -41,6 +43,9 @@ class Layer1GraphInput:
                 data.keywords_by_path.setdefault(_record_path(record), []).append(record)
             elif record_type == "python_symbol":
                 data.python_symbols_by_path.setdefault(_record_path(record), []).append(record)
+        for record in data.excluded_records:
+            if record.get("record_type") == "keyword" and record.get("name"):
+                data.excluded_keywords_by_name.setdefault(str(record.get("name", "")), []).append(record)
         for steps in data.steps_by_owner.values():
             steps.sort(key=lambda item: int(item.get("ordinal", 0) or 0))
         return data
@@ -61,10 +66,12 @@ class Layer1InputLoader:
             rows = conn.execute("SELECT data FROM layer1_records ORDER BY path, line_no").fetchall()
         finally:
             conn.close()
-        records = [json.loads(row["data"]) for row in rows]
+        all_records = [json.loads(row["data"]) for row in rows]
+        excluded_records = [record for record in all_records if not record.get("is_allowed")]
+        records = all_records
         if not include_excluded:
             records = [record for record in records if record.get("is_allowed")]
-        return Layer1GraphInput.from_records(records)
+        return Layer1GraphInput.from_records(records, excluded_records=excluded_records)
 
 
 def _source_path(record: dict[str, Any]) -> str:

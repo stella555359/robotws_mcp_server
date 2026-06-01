@@ -68,7 +68,7 @@ def _build_layer1_fixture(tmp_path: Path) -> Path:
             feature="CB009275_AEHC",
             is_allowed=True,
             allowed_source="feature_allowlist",
-            step_ids=["step:feature:connect", "step:feature:csn"],
+            step_ids=["step:feature:connect", "step:feature:common_unit", "step:feature:csn"],
         ),
         StepRecord(
             record_type="step",
@@ -87,13 +87,28 @@ def _build_layer1_fixture(tmp_path: Path) -> Path:
         ),
         StepRecord(
             record_type="step",
-            id="step:feature:csn",
+            id="step:feature:common_unit",
             owner_type="keyword",
             owner_name="02_CB009275_Feature_Enable_with_Fault_1932_actived",
             owner_id="keyword:feature",
             path=FEATURE_RESOURCE,
             normalized_type="keyword_step",
             ordinal=2,
+            keyword="Connect to Common Unit Master",
+            domain="SISO",
+            feature="CB009275_AEHC",
+            is_allowed=True,
+            allowed_source="feature_allowlist",
+        ),
+        StepRecord(
+            record_type="step",
+            id="step:feature:csn",
+            owner_type="keyword",
+            owner_name="02_CB009275_Feature_Enable_with_Fault_1932_actived",
+            owner_id="keyword:feature",
+            path=FEATURE_RESOURCE,
+            normalized_type="keyword_step",
+            ordinal=3,
             keyword="csn.execute",
             domain="SISO",
             feature="CB009275_AEHC",
@@ -131,6 +146,16 @@ def _build_layer1_fixture(tmp_path: Path) -> Path:
             allowed_source="allowed_resource_scope",
             step_ids=["step:connect:csn"],
         ),
+        KeywordRecord(
+            record_type="keyword",
+            id="keyword:excluded",
+            name="Excluded Feature Helper",
+            path="testsuite/Hangzhou/SISO/RAN_PZ_HAZ_34/CB000000/Resources/helper.robot",
+            domain="SISO",
+            feature="CB000000",
+            is_allowed=False,
+            exclude_reason="feature is not in active feature_allowlist",
+        ),
         StepRecord(
             record_type="step",
             id="step:connect:csn",
@@ -159,8 +184,46 @@ def test_keyword_resolver_uses_resource_closure_and_taf_fallback(tmp_path: Path)
     assert results["step:feature:connect"].resolution_status == "resolved"
     assert results["step:feature:connect"].called_target_record_id == "keyword:connect_ru"
     assert "resource import closure" in results["step:feature:connect"].reason
+    assert results["step:feature:common_unit"].resolution_status == "taf_library_keyword"
+    assert "plain device/TAF-like call" in results["step:feature:common_unit"].reason
     assert results["step:feature:csn"].resolution_status == "taf_library_keyword"
     assert results["step:feature:csn"].library_kind == "taf"
+
+
+def test_keyword_resolver_classifies_robot_standard_library_keyword(tmp_path: Path) -> None:
+    layer1_db = _build_layer1_fixture(tmp_path)
+    graph_input = Layer1InputLoader(layer1_db).load()
+    step = {
+        "id": "step:std:join_path",
+        "owner_id": "keyword:feature",
+        "keyword": "Join Path",
+        "path": FEATURE_RESOURCE,
+        "domain": "SISO",
+        "feature": "CB009275_AEHC",
+    }
+
+    result = KeywordResolver(graph_input).resolve_step(step)
+
+    assert result.resolution_status == "builtin"
+    assert result.called_target_node_id == "builtin:joinpath"
+
+
+def test_keyword_resolver_classifies_excluded_candidates(tmp_path: Path) -> None:
+    layer1_db = _build_layer1_fixture(tmp_path)
+    graph_input = Layer1InputLoader(layer1_db).load()
+    step = {
+        "id": "step:excluded",
+        "owner_id": "keyword:feature",
+        "keyword": "Excluded Feature Helper",
+        "path": FEATURE_RESOURCE,
+        "domain": "SISO",
+        "feature": "CB009275_AEHC",
+    }
+
+    result = KeywordResolver(graph_input).resolve_step(step)
+
+    assert result.resolution_status == "excluded"
+    assert result.candidates[0]["record_id"] == "keyword:excluded"
 
 
 def test_layer2_builds_queryable_graph_and_taf_summary(tmp_path: Path) -> None:
@@ -170,7 +233,7 @@ def test_layer2_builds_queryable_graph_and_taf_summary(tmp_path: Path) -> None:
     summary = build_layer2_graph(layer1_db=layer1_db, db_path=layer2_db)
 
     assert summary["resolution_status_counts"]["resolved"] == 2
-    assert summary["resolution_status_counts"]["taf_library_keyword"] == 2
+    assert summary["resolution_status_counts"]["taf_library_keyword"] == 3
     assert summary["dependency_summary_counts"]["taf_dependent"] == 3
 
     query = Layer2QueryService(layer2_db)
@@ -178,7 +241,9 @@ def test_layer2_builds_queryable_graph_and_taf_summary(tmp_path: Path) -> None:
     feature_step = graph["body"][0]
     assert feature_step["resolution_status"] == "resolved"
     assert feature_step["children"][0]["step"] == "Connect to RU With Allocated IP"
+    assert feature_step["children"][1]["step"] == "Connect to Common Unit Master"
     assert feature_step["children"][1]["resolution_status"] == "taf_library_keyword"
+    assert feature_step["children"][2]["resolution_status"] == "taf_library_keyword"
 
     dependency = query.explain_taf_dependency("keyword:feature")
     assert dependency["impl_type"] == "taf_dependent"

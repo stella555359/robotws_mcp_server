@@ -20,7 +20,7 @@
 - Layer 2 MVP 不自动推断完整测试状态机。`PRODUCES_STATE`、`CONSUMES_STATE`、`NEXT_POSSIBLE`、`FORBIDDEN_BEFORE`、`FORBIDDEN_AFTER` 放到 Layer 2.5。
 - `step` 是独立 graph node，因为一次调用本身包含 `ordinal`、`normalized_type`、`arguments`、`condition`、`variables_input`、`variables_output`、`line_no` 和 `raw`。
 - `impl_type` 只使用 `taf_dependent | pure_logic | unknown`，不持久化 `mixed`。
-- 在 allowed RobotWS boundary 内，namespace-style 或明显底层执行调用如果无法解析到 Robot keyword / local Python symbol，应归类为 `taf_library_keyword`，并作为 TAF dependency evidence。
+- 在 allowed RobotWS boundary 内，namespace-style、plain-name TAF/device 操作或明显底层执行调用如果无法解析到 Robot keyword / local Python symbol，应归类为 `taf_library_keyword`，并作为 TAF dependency evidence。
 - Layer 2 使用独立 SQLite graph index，例如 `data/indexes/robotws_layer2_graph.sqlite3`。
 
 ## 实现步骤
@@ -86,7 +86,7 @@ Input loader 不做 parse，不做 graph decision。
 - resource path -> `resource_file`
 - Python symbol -> `python_symbol`
 - domain / feature -> synthetic `domain` / `feature`
-- namespace-style TAF calls 后续可生成 synthetic `taf_library_keyword:*`
+- namespace-style 和 plain-name TAF/device fallback calls 后续可生成 synthetic `taf_library_keyword:*`
 
 ### 步骤 5：Base Edge Builder
 
@@ -116,14 +116,14 @@ BELONGS_TO_FEATURE
 5. allowed resource scope 内唯一匹配 keyword。
 6. imported library / local Python symbol。
 7. Robot Framework built-in / known control keyword。
-8. unresolved。
+8. excluded。
 
 关键规则：
 
-- 多候选标记为 `ambiguous`。
+- 多候选标记为 `excluded`，保留候选列表用于 debug。
 - 候选存在但不在 allowed boundary，标记为 `excluded`。
-- namespace-style 且找不到本地定义，标记为 `taf_library_keyword`。
-- 普通无 namespace 找不到，标记为 `unresolved`。
+- namespace-style 或 plain-name TAF/device 操作找不到本地定义，标记为 `taf_library_keyword`。
+- 普通 unknown call 如果不命中 TAF/device fallback pattern，标记为 `excluded`，不进入 generation context，也不递归展开。
 - 每条 resolution 保留 `reason`、`candidates` 和 `import_evidence`。
 
 ### 步骤 7：CALLS Edge Builder
@@ -150,7 +150,7 @@ taf_library_keyword:csn.execute
 - `PythonSymbolRecord.python_impl_type=taf_dependent` 是 TAF evidence。
 - 任何直接或间接有 TAF evidence 的 testcase / keyword 标记为 `taf_dependent`。
 - 无 TAF evidence 且 resolved graph 清楚，标记为 `pure_logic`。
-- 有 ambiguous / unresolved 影响判断，标记为 `unknown`。
+- 有 excluded 影响判断，标记为 `unknown`。
 
 Propagation 必须防 cycle，并保存 evidence paths。
 
@@ -192,8 +192,7 @@ python -m robotws_mcp.layer2.build_graph --layer1-db data/indexes/robotws_layer1
   "resolution_status_counts": {
     "resolved": 100,
     "taf_library_keyword": 20,
-    "ambiguous": 3,
-    "unresolved": 5
+    "excluded": 8
   },
   "dependency_summary_counts": {
     "taf_dependent": 80,
@@ -208,7 +207,7 @@ python -m robotws_mcp.layer2.build_graph --layer1-db data/indexes/robotws_layer1
 测试分三层：
 
 - Unit tests：models、store、resolver normalization、dependency propagation cycle handling。
-- Fixture tests：小型 Robot fixture 覆盖 resource import closure、ambiguous keyword、taf namespace fallback。
+- Fixture tests：小型 Robot fixture 覆盖 resource import closure、多候选 excluded、taf namespace fallback。
 - Integration tests：用 Layer 1 SQLite fixture build Layer 2 graph，并验证 6 个 query API 输出。
 
 ## 验证交接
@@ -232,14 +231,14 @@ py -m robotws_mcp.layer2.build_graph --layer1-db data/indexes/robotws_layer1_v2.
 - `tests/layer2` 通过，覆盖 resource import closure、`taf_library_keyword` fallback、TAF dependency propagation 和 query service。
 - 全量 pytest 通过，证明 Layer 2 接入没有破坏既有 API / Layer 1 行为。
 - build graph CLI 输出 `nodes`、`edges`、`resolution_status_counts`、`dependency_summary_counts`。
-- `resolution_status_counts` 中应能看到 `resolved` 和 `taf_library_keyword`；如果 `unresolved` / `ambiguous` 很多，应优先用 `get_unresolved_calls` 调试。
+- `resolution_status_counts` 中应能看到 `resolved` 和 `taf_library_keyword`；如果 `excluded` 很多，应优先用 `get_unresolved_calls` 调试。
 
 ## 学习记录
 
 - 已解决的问题：
   - Layer 2 / Layer 2.5 边界已明确：状态机语义后置到 Layer 2.5。
-  - Keyword Resolution 明确保守原则：可以 `ambiguous` / `unresolved`，不硬猜。
-  - Namespace-style 未解析调用在 RobotWS allowed boundary 内默认视为 `taf_library_keyword`。
+  - Keyword Resolution 明确保守原则：多候选和 unknown call 都归为 `excluded`，不硬猜。
+  - Namespace-style 和 plain-name TAF/device 未解析调用在 RobotWS allowed boundary 内默认视为 `taf_library_keyword`。
   - TAF propagation 不持久化 `mixed`，只使用 `taf_dependent | pure_logic | unknown`。
 - 变更文件：
   - `docs/architecture/7-layer-architecture-spec.md`
@@ -268,9 +267,9 @@ py -m robotws_mcp.layer2.build_graph --layer1-db data/indexes/robotws_layer1_v2.
   - 可解释每个 step call 的 resolution reason。
   - 可解释 testcase / keyword 为什么是 `taf_dependent`。
 - 常见失败模式：
-  - import closure 缺失导致 false unresolved。
-  - 同名 keyword 未标 `ambiguous` 而误解析。
-  - TAF namespace call 被误标为普通 unresolved。
+  - import closure 缺失导致 false excluded。
+  - 同名 keyword 未标 `excluded` 而误解析。
+  - TAF namespace call 被误标为普通 excluded。
   - dependency propagation 遇到 cycle 未停止。
 - 评审问题：
   - 第一版 built-in / control keyword 列表需要随实现补充。

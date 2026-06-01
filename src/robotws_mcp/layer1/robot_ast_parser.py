@@ -473,7 +473,7 @@ def _call_parts(cells: list[str]) -> tuple[str, list[str], list[str]]:
     variables_output: list[str] = []
     idx = 0
     while idx < len(cells) and _is_assignment(cells[idx]):
-        variables_output.append(cells[idx].rstrip("="))
+        variables_output.append(_assignment_name(cells[idx]))
         idx += 1
     if idx >= len(cells):
         return "", [], variables_output
@@ -481,8 +481,12 @@ def _call_parts(cells: list[str]) -> tuple[str, list[str], list[str]]:
 
 
 def _is_assignment(value: str) -> bool:
-    stripped = value.rstrip("=")
+    stripped = _assignment_name(value)
     return bool(VARIABLE_RE.fullmatch(stripped)) and (value.endswith("=") or value.startswith(("${", "@{", "&{")))
+
+
+def _assignment_name(value: str) -> str:
+    return value.rstrip("=").strip()
 
 
 def _argument(value: str) -> CallArgument:

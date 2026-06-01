@@ -11,22 +11,121 @@ from robotws_mcp.layer2.models import ResolutionResult
 from robotws_mcp.models import normalize_path
 
 BUILTIN_KEYWORDS = {
+    "addtimetodate",
+    "appendtofile",
+    "appendtolist",
+    "callmethod",
+    "catenate",
+    "clickelement",
+    "copylist",
+    "copyfile",
+    "copyfiles",
+    "combinelists",
     "comment",
+    "convertdate",
+    "converttobinary",
+    "converttohex",
+    "converttointeger",
+    "converttolist",
+    "converttolowercase",
+    "converttonumber",
+    "converttostring",
+    "converttime",
+    "converttouppercase",
     "createlist",
     "createdictionary",
+    "createfile",
+    "directoryshouldexist",
     "evaluate",
+    "extractzipfile",
     "fail",
+    "fetchfromleft",
+    "fetchfromright",
+    "fileshouldbeempty",
+    "fileshouldexist",
+    "getfromdictionary",
+    "getfromlist",
+    "getindexfromlist",
+    "getline",
+    "getlinescontainingstring",
+    "getlinesmatchingregexp",
+    "getmatchcount",
+    "getmatches",
+    "getcurrentdate",
+    "getdictionaryitems",
+    "getdictionarykeys",
+    "getdictionaryvalues",
+    "getlength",
+    "getregexpmatches",
+    "getsubstring",
+    "gettext",
+    "gettime",
+    "getvariablevalue",
+    "grepfile",
+    "importlibrary",
+    "inputtext",
+    "joinpath",
+    "listfiliesindirectory",
+    "listfilesindirectory",
+    "listshouldcontainsublist",
+    "listshouldcontainvalue",
+    "listshouldnotcontainvalue",
+    "listsshouldbeequal",
     "log",
+    "logmany",
     "logtoconsole",
+    "passexecutionif",
+    "removefromlist",
+    "removedirectory",
+    "removefile",
+    "removeduplicates",
+    "removestring",
+    "removestringusingregexp",
+    "removevaluesfromlist",
+    "reverselist",
     "replacestring",
+    "replacestringusingregexp",
+    "returnfromkeywordif",
+    "run",
+    "runandreturnrcandoutput",
+    "runkeywordandreturnstatus",
+    "runprocess",
+    "setglobalvariable",
+    "setsuitemetadata",
+    "setsuitevariable",
+    "settaskvariable",
+    "setlibrarysearchorder",
+    "settodictionary",
     "returnfromkeyword",
     "settestvariable",
     "setvariable",
     "setvariableif",
     "shouldbeequal",
+    "shouldbeequalasintegers",
+    "shouldbeequalasnumbers",
+    "shouldbeequalasstrings",
+    "shouldbeempty",
+    "shouldcontainany",
     "shouldcontain",
+    "shouldmatchregexp",
+    "shouldnotcontain",
+    "shouldnotbeempty",
+    "shouldnotbeequal",
+    "shouldnotbetrue",
+    "shouldbetrue",
+    "shouldbeuppercase",
     "sleep",
+    "sortlist",
+    "splitpath",
+    "splitextension",
+    "splitstring",
+    "splitstringtocharacters",
+    "splitstringfromright",
+    "splittolines",
+    "stripstring",
+    "subtractdatefromdate",
     "waituntilkeywordsucceeds",
+    "waituntilelementisvisible",
 }
 
 CONTROL_KEYWORDS = {
@@ -34,8 +133,48 @@ CONTROL_KEYWORDS = {
     "runkeywordandcontinueonfailure",
     "runkeywordandignoreerror",
     "runkeywordif",
+    "runkeywordiftestfailed",
+    "runkeywordunless",
     "runkeywords",
 }
+
+SETTING_TOKENS = {
+    "[arguments]",
+    "[documentation]",
+    "[return]",
+    "[setup]",
+    "[tags]",
+    "[teardown]",
+    "[timeout]",
+}
+
+PLAIN_TAF_KEYWORD_PATTERNS = (
+    "702 case setup for ute",
+    "702 case teardown for ute",
+    "at operation",
+    "coam navigate to login page via webui",
+    "coam update several parameters via webui",
+    "coam save snapshot via webui",
+    "collect interface mirroring bip collector from webui",
+    "common case testline setup",
+    "connect to capacity unit master",
+    "connect to capacity unit slave",
+    "connect to common unit master",
+    "get rmod id list by restapi",
+    "get ue info",
+    "get gnb cu type value",
+    "log collection",
+    "prepare multiue with client",
+    "power ue start dl traffic",
+    "start mue dltraffic with appserver",
+    "start capture cp-if logs from container",
+    "start trace in dcap",
+    "start l3 call and verify throughput",
+    "stop cp-if log collection",
+    "stop trace in dcap",
+    "stop traffic with appserver",
+    "vdu get cell list from webem",
+)
 
 
 class KeywordResolver:
@@ -47,9 +186,13 @@ class KeywordResolver:
         self.python_symbols = graph_input.by_type.get("python_symbol", [])
         self._keywords_by_norm: dict[str, list[dict[str, Any]]] = {}
         self._python_symbols_by_norm: dict[str, list[dict[str, Any]]] = {}
+        self._excluded_keywords_by_norm: dict[str, list[dict[str, Any]]] = {}
         self._import_graph = self._build_import_graph()
         for keyword in self.keywords:
             self._keywords_by_norm.setdefault(normalize_keyword(str(keyword.get("name", ""))), []).append(keyword)
+        for keywords in graph_input.excluded_keywords_by_name.values():
+            for keyword in keywords:
+                self._excluded_keywords_by_norm.setdefault(normalize_keyword(str(keyword.get("name", ""))), []).append(keyword)
         for symbol in self.python_symbols:
             names = {str(symbol.get("name", "")), str(symbol.get("robot_keyword_name", "") or "")}
             for name in names:
@@ -110,20 +253,32 @@ class KeywordResolver:
         if len(python_matches) > 1:
             return self._ambiguous(step, normalized, python_matches, "same Python symbol exposed by multiple records")
 
+        if called_name.strip().lower() in SETTING_TOKENS:
+            return self._synthetic(step, normalized, "control_keyword", f"control_keyword:{normalized}", "Robot setting token")
         if normalized in CONTROL_KEYWORDS:
             return self._synthetic(step, normalized, "control_keyword", f"control_keyword:{normalized}", "known Robot control keyword")
         if normalized in BUILTIN_KEYWORDS:
             return self._synthetic(step, normalized, "builtin", f"builtin:{normalized}", "known Robot Framework built-in keyword")
         if _looks_like_namespace_call(called_name):
             return self._taf_library_keyword(step, normalized)
+        if _looks_like_plain_taf_call(called_name):
+            return self._taf_library_keyword(
+                step,
+                normalized,
+                "plain device/TAF-like call not resolved to local Robot/Python definition; treated as TAF library keyword",
+            )
+
+        excluded_matches = self._excluded_keywords_by_norm.get(normalized, [])
+        if excluded_matches:
+            return self._excluded(step, normalized, excluded_matches)
 
         return ResolutionResult(
             step_id=str(step.get("id", "")),
             owner_id=owner_id,
             called_name=called_name,
             normalized_called_name=normalized,
-            resolution_status="unresolved",
-            reason="no visible Robot keyword, Python symbol, built-in, or TAF namespace match",
+            resolution_status="excluded",
+            reason="no visible Robot keyword, Python symbol, built-in, or TAF fallback match; excluded from generation context",
             data=_step_context(step),
         )
 
@@ -162,7 +317,12 @@ class KeywordResolver:
             data=_step_context(step),
         )
 
-    def _taf_library_keyword(self, step: dict[str, Any], normalized: str) -> ResolutionResult:
+    def _taf_library_keyword(
+        self,
+        step: dict[str, Any],
+        normalized: str,
+        reason: str = "namespace-style call not resolved to local Robot/Python definition; treated as TAF library keyword",
+    ) -> ResolutionResult:
         called_name = str(step.get("keyword", ""))
         return ResolutionResult(
             step_id=str(step.get("id", "")),
@@ -172,7 +332,7 @@ class KeywordResolver:
             resolution_status="taf_library_keyword",
             called_target_node_id=f"taf_library_keyword:{called_name}",
             library_kind="taf",
-            reason="namespace-style call not resolved to local Robot/Python definition; treated as TAF library keyword",
+            reason=reason,
             data=_step_context(step),
         )
 
@@ -207,8 +367,20 @@ class KeywordResolver:
             owner_id=str(step.get("owner_id", "")),
             called_name=str(step.get("keyword", "")),
             normalized_called_name=normalized,
-            resolution_status="ambiguous",
-            reason=reason,
+            resolution_status="excluded",
+            reason=f"{reason}; excluded because multiple candidates would require guessing",
+            candidates=[_candidate(item) for item in candidates],
+            data=_step_context(step),
+        )
+
+    def _excluded(self, step: dict[str, Any], normalized: str, candidates: list[dict[str, Any]]) -> ResolutionResult:
+        return ResolutionResult(
+            step_id=str(step.get("id", "")),
+            owner_id=str(step.get("owner_id", "")),
+            called_name=str(step.get("keyword", "")),
+            normalized_called_name=normalized,
+            resolution_status="excluded",
+            reason="matching keyword exists only outside the active allowed boundary",
             candidates=[_candidate(item) for item in candidates],
             data=_step_context(step),
         )
@@ -267,6 +439,11 @@ def normalize_keyword(name: str) -> str:
 def _looks_like_namespace_call(name: str) -> bool:
     prefix, separator, suffix = name.partition(".")
     return bool(separator and prefix.strip() and suffix.strip() and " " not in prefix.strip())
+
+
+def _looks_like_plain_taf_call(name: str) -> bool:
+    normalized = " ".join(name.strip().lower().split())
+    return any(normalized.startswith(pattern) for pattern in PLAIN_TAF_KEYWORD_PATTERNS)
 
 
 def _candidate(record: dict[str, Any]) -> dict[str, Any]:

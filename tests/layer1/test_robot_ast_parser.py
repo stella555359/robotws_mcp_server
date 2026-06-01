@@ -37,6 +37,7 @@ def test_robot_ast_parser_extracts_setup_logical_actions(tmp_path: Path) -> None
         "9363_D_Case_SetUp\n"
         "    [Arguments]    ${framestructure}=1208\n"
         "    ${cell_info}=    Get Cell Info    ${cell}\n"
+        "    ${patternIdMax} =    Get Length    ${items}\n"
         "    Check CSV Contains Expected Counter    result.csv    pass\n",
         encoding="utf-8",
     )
@@ -61,9 +62,12 @@ def test_robot_ast_parser_extracts_setup_logical_actions(tmp_path: Path) -> None
     keyword = next(item for item in parsed.keywords if item.name == "9363_D_Case_SetUp")
     assert keyword.arguments_schema[0].name == "framestructure"
     assert keyword.arguments_schema[0].default == "1208"
-    assert keyword.keyword_sequence == ["Get Cell Info", "Check CSV Contains Expected Counter"]
+    assert keyword.keyword_sequence == ["Get Cell Info", "Get Length", "Check CSV Contains Expected Counter"]
 
     keyword_steps = [step for step in parsed.steps if step.owner_type == "keyword"]
     get_cell_step = next(step for step in keyword_steps if step.keyword == "Get Cell Info")
     assert get_cell_step.variables_output == ["${cell_info}"]
     assert get_cell_step.variables_input == ["${cell}"]
+    get_length_step = next(step for step in keyword_steps if step.keyword == "Get Length")
+    assert get_length_step.variables_output == ["${patternIdMax}"]
+    assert get_length_step.variables_input == ["${items}"]
